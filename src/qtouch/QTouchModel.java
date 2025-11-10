@@ -1,3 +1,4 @@
+// QTouchModel.java
 package qtouch;
 
 import java.util.*;
@@ -11,7 +12,7 @@ import java.util.TimerTask;
  * <p>
  * Holds all game state and pure logic:
  * - Players, hands, scores, draw/discard piles
- * - Circuit grid and gate placement
+ * - Touchdown board (single football on 6-node state machine)
  * - Turn management and dice roll storage
  * - Timer countdown (per-turn), without UI concerns
  *
@@ -26,22 +27,23 @@ public class QTouchModel {
     // Constants (cards/gates, board size, limits, events)
     // ============================================================
 
-    // Gate codes used in circuit and cards
+    // Gate codes used in cards (design-mode gates that map to touchdown movement)
     public static final String GATE_HADAMARD = "H";
     public static final String GATE_PAULI_X  = "X";
     public static final String GATE_PAULI_Y  = "Y";
     public static final String GATE_PAULI_Z  = "Z";
-    public static final String GATE_S        = "S";
-    public static final String GATE_T        = "T";
-    public static final String GATE_M        = "M";
-    public static final String GATE_I        = "I";
-    public static final String GATE_R        = "R";
-    
-    
-    public static final String GATE_CNOT     = "CNOT";
+    public static final String GATE_S        = "S";   // phase +90°
+    public static final String GATE_T        = "T";   // unused in play mode (kept for completeness)
+    public static final String GATE_M        = "M";   // unused (measurement placeholder)
+    public static final String GATE_I        = "I";   // identity
+    public static final String GATE_R        = "R";   // reserved/unused
+    public static final String GATE_CNOT     = "CNOT";// unused in touchdown rules
     public static final String GATE_EMPTY    = "EMPTY";
 
-    // Board (circuit) dimensions
+    // --- Touchdown board states: the football is at exactly one of these six nodes
+    public enum BallState { ZERO, ONE, PLUS, MINUS, I, MINUS_I }
+
+    // Board (circuit) dimensions (kept for DESIGN mode only)
     public static final int NUM_QUBITS        = 4;
     public static final int NUM_POSITIONS     = 6;
 
@@ -70,13 +72,13 @@ public class QTouchModel {
 
     private Mode currentMode;                 // UI mode (design vs play) — informational
     private GameState gameState;              // High-level lifecycle state
-    private String[][] circuit;              // Circuit grid [qubit][position]
+    private String[][] circuit;              // DESIGN-mode grid [qubit][position]
     private int[] measurementResults;        // Placeholder for future simulation
-    private int score;                        // Optional aggregate score (unused in 2-player tallies)
-    private int numCards;                     // Hand size per player (validated range)
-    private Locale currentLocale;             // i18n locale
-    private ResourceBundle messages;          // i18n bundle
-    private int lastDiceRoll;                 // Last roll value (1..6)
+    private int score;                       // Optional aggregate score (unused in 2-player tallies)
+    private int numCards;                    // Hand size per player (validated range)
+    private Locale currentLocale;            // i18n locale
+    private ResourceBundle messages;         // i18n bundle
+    private int lastDiceRoll;                // Last roll value (1..6)
 
     // ============================================================
     // Timer state (per-turn countdown)
@@ -97,14 +99,22 @@ public class QTouchModel {
     private int currentPlayer;                // 1 or 2
     private final Map<Integer, List<String>> playerCards = new HashMap<>(); // hands
     private final Map<Integer, Integer> playerScores = new HashMap<>();     // per-player scores
-    private final String[] cardTypes = {"H", "X", "Y", "S", "Z"};           // deck composition
+    private final String[] cardTypes = {"H", "X", "Y", "S", "Z","M","I","R"}; // deck composition
 
+    // DESIGN-mode helpers (not used by touchdown play rules)
     private int currentPosition = 0;          // next column index to try placing a gate
     private final Map<String, Integer> gatePositions = new HashMap<>();     // debug/trace positions
 
     private final List<String> drawPile = new ArrayList<>();                // top = index 0
     private final List<String> discardPile = new ArrayList<>();             // top = last element
+
+    // --- New: football state + a GUI index for convenience
+    private BallState ball = BallState.ZERO;
     private int currentBoardImage = 0;        // index used by the view to pick board image
+
+    // Expose for GUI
+    public int getCurrentBoardImage() { return currentBoardImage; }
+    public BallState getBall() { return ball; }
 
     // ============================================================
     // Constructor
@@ -131,7 +141,7 @@ public class QTouchModel {
     // Initialization helpers
     // ============================================================
 
-    /** Fill circuit with EMPTY and reset measurement placeholders. */
+    /** Fill circuit with EMPTY and reset measurement placeholders. (Design mode) */
     private void initializeCircuit() {
         for (int q = 0; q < NUM_QUBITS; q++) {
             Arrays.fill(circuit[q], GATE_EMPTY);
@@ -172,7 +182,7 @@ public class QTouchModel {
         timerRunning = false;
 
         // Clear board + players
-        initializeCircuit();
+        initializeCircuit(); // kept for DESIGN mode
         playerCards.clear();
         playerScores.clear();
 
@@ -183,6 +193,9 @@ public class QTouchModel {
         // Start both scores at zero
         playerScores.put(1, 0);
         playerScores.put(2, 0);
+
+        // NEW: reset football
+        ball = BallState.ZERO;
     }
 
     /** Create and shuffle a new draw pile, clear discard. */
@@ -223,23 +236,16 @@ public class QTouchModel {
     public int getScore() { return score; }
     public int getScore(int player) { return playerScores.getOrDefault(player, 0); }
     public int getNumCards() { return numCards; }
-
-    /**
-     * Update the number of cards per hand (validated) and rebuild game state.
-     * @throws QTouchException if outside [MIN_NUM_CARDS..MAX_NUM_CARDS]
-     */
-    public void setNumCards(int numCards) throws QTouchException {
-        if (numCards < MIN_NUM_CARDS || numCards > MAX_NUM_CARDS) {
-            throw new QTouchException(
-                "Cards per player must be between " + MIN_NUM_CARDS + " and " + MAX_NUM_CARDS + "."
-            );
+    public void setNumCards(int n) throws QTouchException {
+        if (n < MIN_NUM_CARDS || n > MAX_NUM_CARDS) {
+            throw new QTouchException("Cards per player must be between " + MIN_NUM_CARDS + " and " + MAX_NUM_CARDS);
         }
-        this.numCards = numCards;
-        resetGame(); // redeal & rebuild with new hand size
+        this.numCards = n;
+        // Re-deal on config change
+        resetGame();
     }
 
     public int getCurrentPlayer() { return currentPlayer; }
-
     /** Toggle between player 1 and 2. */
     public void nextTurn() { currentPlayer = (currentPlayer == 1) ? 2 : 1; }
 
@@ -252,53 +258,122 @@ public class QTouchModel {
     public List<String> getDrawPile() { return drawPile; }
     public int getDrawPileSize() { return drawPile.size(); }
     public int getDiscardPileSize() { return discardPile.size(); }
-    public String getTopDiscardCard() { return discardPile.isEmpty() ? null : discardPile.get(discardPile.size() - 1); }
+    public String getTopDiscardCard() {
+        return discardPile.isEmpty() ? null : discardPile.get(discardPile.size() - 1);
+    }
 
     public void setLastDiceRoll(int roll) { this.lastDiceRoll = roll; }
     public int getLastDiceRoll() { return lastDiceRoll; }
 
-    public int getCurrentBoardImage() { return currentBoardImage; }
-
-    public String[][] getCircuitState() { return circuit; }
+    public String[][] getCircuitState() { return circuit; } // still available for DESIGN view
 
     // ============================================================
-    // Card / Board logic
+    // Touchdown board logic (the important part)
     // ============================================================
+
+    /** Move the football on the official 6-node board for the given gate. */
+    private BallState applyGate(BallState s, String gate) {
+        switch (gate) {
+            case "I":  return s; // identity
+
+            case "X":  // swap 0↔1; PLUS/MINUS unchanged; i↔-i
+                return switch (s) {
+                    case ZERO -> BallState.ONE;
+                    case ONE  -> BallState.ZERO;
+                    case PLUS -> BallState.PLUS;
+                    case MINUS-> BallState.MINUS;
+                    case I    -> BallState.MINUS_I;
+                    case MINUS_I -> BallState.I;
+                };
+
+            case "Z":  // 0/1 unchanged; PLUS↔MINUS; i↔-i
+                return switch (s) {
+                    case ZERO -> BallState.ZERO;
+                    case ONE  -> BallState.ONE;
+                    case PLUS -> BallState.MINUS;
+                    case MINUS-> BallState.PLUS;
+                    case I    -> BallState.MINUS_I;
+                    case MINUS_I -> BallState.I;
+                };
+
+            case "Y":  // 0↔1 AND PLUS↔MINUS; i/-i unchanged
+                return switch (s) {
+                    case ZERO -> BallState.ONE;
+                    case ONE  -> BallState.ZERO;
+                    case PLUS -> BallState.MINUS;
+                    case MINUS-> BallState.PLUS;
+                    case I    -> BallState.I;
+                    case MINUS_I -> BallState.MINUS_I;
+                };
+
+            case "S":  // PLUS→i→MINUS→-i→PLUS ; 0/1 unchanged
+                return switch (s) {
+                    case ZERO -> BallState.ZERO;
+                    case ONE  -> BallState.ONE;
+                    case PLUS -> BallState.I;
+                    case I    -> BallState.MINUS;
+                    case MINUS-> BallState.MINUS_I;
+                    case MINUS_I -> BallState.PLUS;
+                };
+
+            case "H":  // 0↔PLUS, 1↔MINUS, i↔-i
+                return switch (s) {
+                    case ZERO -> BallState.PLUS;
+                    case PLUS -> BallState.ZERO;
+                    case ONE  -> BallState.MINUS;
+                    case MINUS-> BallState.ONE;
+                    case I    -> BallState.MINUS_I;
+                    case MINUS_I -> BallState.I;
+                };
+        }
+        return s; // unknown gate: no-op
+    }
 
     /**
-     * Attempt to play a card from the current player's hand:
-     * - Remove from hand, push to discard
-     * - +1 score for the acting player
-     * - Place a gate into the circuit (simple left-to-right fill)
-     * - Draw a replacement from the draw pile if available
-     * - Advance board image index for the View
-     * @param card the card code ("H","X","Y","S","Z")
-     * @return true if the card existed and was played, otherwise false
+     * Play a card from the current player's hand, move the football per gate,
+     * check for touchdown, draw replacement, and map board image to ball state.
      */
     public boolean playCard(String card) {
         List<String> hand = playerCards.get(currentPlayer);
-        if (hand != null && hand.contains(card)) {
-            // Move card from hand to discard
-            hand.remove(card);
-            discardPile.add(card);
+        if (hand == null || !hand.contains(card)) return false;
 
-            // Reward point
-            addScore(currentPlayer, 1);
+        // 1) consume card → discard
+        hand.remove(card);
+        discardPile.add(card);
 
-            // Place corresponding gate on circuit
-            placeGateFromCard(card, currentPlayer);
+        // 2) move football according to the gate
+        ball = applyGate(ball, card);
 
-            // Draw replacement if available
-            if (!drawPile.isEmpty()) {
-                hand.add(drawPile.remove(0));
-            }
-
-            // Step board image to show progress (view handles wrap)
-            currentBoardImage = (currentBoardImage + 1) % 8;
-            return true;
+        // 3) touchdown check:
+        //    Convention: Player 1 scores at PLUS, Player 2 scores at MINUS.
+        boolean touchdown = (currentPlayer == 1 && ball == BallState.PLUS)
+                         || (currentPlayer == 2 && ball == BallState.MINUS);
+        if (touchdown) {
+            addScore(currentPlayer, 6);   // touchdown points (adjust if your rules differ)
+            ball = BallState.ZERO;        // reset to kickoff (adjust per prof’s rule)
         }
-        return false;
+
+        // 4) draw replacement if available
+        if (!drawPile.isEmpty()) {
+            hand.add(drawPile.remove(0));
+        }
+
+        // 5) drive the GUI by mapping images to states instead of +1 stepping
+        currentBoardImage = switch (ball) {
+            case ZERO    -> 0;
+            case ONE     -> 1;
+            case PLUS    -> 2;
+            case MINUS   -> 3;
+            case I       -> 4;
+            case MINUS_I -> 5;
+        };
+
+        return true;
     }
+
+    // ============================================================
+    // DESIGN-mode helpers (kept for your assignment; unused by touchdown rules)
+    // ============================================================
 
     /**
      * Naive placement: for the current column (currentPosition),
@@ -322,7 +397,7 @@ public class QTouchModel {
         return false;
     }
 
-    /** @return true only if both players' hands are empty. */
+    /** True if no player has any cards left. */
     public boolean allHandsEmpty() {
         List<String> h1 = playerCards.get(1);
         List<String> h2 = playerCards.get(2);
@@ -330,61 +405,33 @@ public class QTouchModel {
     }
 
     // ============================================================
-    // Timer API (model handles countdown only; controller reacts to 0)
+    // Timer management (per-turn)
     // ============================================================
 
-    /**
-     * Start (or restart) the per-turn countdown at 30 seconds.
-     * Controller should poll {@link #getTimeRemaining()} via its own Swing Timer.
-     */
     public void startTimer() {
-        if (playerTimer != null) {
-            playerTimer.cancel();
-        }
+        stopTimer();
         timeRemaining = 30;
         timerRunning = true;
-
         playerTimer = new Timer();
         playerTimer.scheduleAtFixedRate(new TimerTask() {
-            @Override
-            public void run() {
+            @Override public void run() {
                 timeRemaining--;
                 if (timeRemaining <= 0) {
-                    // Stop ONLY the model timer; controller will detect and switch turns.
-                    timerRunning = false;
-                    playerTimer.cancel();
+                    timeRemaining = 0;
+                    stopTimer();
                 }
             }
         }, 1000, 1000);
     }
 
-    /**
-     * Stop the countdown immediately and clear the timer.
-     * (Does not change current player.)
-     */
     public void stopTimer() {
+        timerRunning = false;
         if (playerTimer != null) {
             playerTimer.cancel();
             playerTimer = null;
         }
-        timerRunning = false;
     }
 
-    /** @return seconds left in current turn (monotonically decreasing). */
-    public int getTimeRemaining() { return timeRemaining; }
-
-    /** @return true while the model's internal timer is ticking. */
     public boolean isTimerRunning() { return timerRunning; }
-
-    // ============================================================
-    // i18n helpers
-    // ============================================================
-
-    public Locale getCurrentLocale() { return currentLocale; }
-    public ResourceBundle getMessages() { return messages; }
-
-    /** Safe fetch from bundle with default fallback. */
-    public String getMessage(String key, String defaultValue) {
-        return (messages != null && messages.containsKey(key)) ? messages.getString(key) : defaultValue;
-    }
+    public int getTimeRemaining() { return timeRemaining; }
 }

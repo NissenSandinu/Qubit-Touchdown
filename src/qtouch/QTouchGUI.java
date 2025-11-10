@@ -439,16 +439,22 @@ public class QTouchGUI extends JFrame {
     /** Swap the board image based on model’s progress index. */
     public void updateBoardImage() {
         if (boardImageLabel != null && controller != null) {
-            int imageIndex = controller.getModel().getCurrentBoardImage();
-            String[] boardImages = {
-                "qtboard0.jpg", "qtboard1.jpg", "qtboardA.jpg", "qtboardB.jpg",
-                "qtboardJ.jpg", "qtboardM.jpg", "qtboardP.jpg", "qtboard.jpg"
+            QTouchModel m = controller.getModel();
+
+            String imageName = switch (m.getBall()) {
+                case ZERO    -> "qtboard0.jpg";
+                case ONE     -> "qtboard1.jpg";
+                case PLUS    -> "qtboardP.jpg";
+                case MINUS   -> "qtboardM.jpg";
+                case I       -> "qtboardI.jpg";
+                case MINUS_I -> "qtboardJ.jpg";  // or "qtboardB.jpg" depending on your preferred color
             };
-            String imageName = boardImages[imageIndex % boardImages.length];
+
             boardImageLabel.setIcon(loadIcon(imageName, 640, 360));
             boardImageLabel.repaint();
         }
     }
+
 
     // ============================================================
     // CONTROLS (SOUTH) + STATUS BAR
