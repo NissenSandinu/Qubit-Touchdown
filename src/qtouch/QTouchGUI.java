@@ -409,7 +409,9 @@ public class QTouchGUI extends JFrame {
             case "R": return "qtcardR.jpg";
             case "M": return "qtcardM.jpg";
             case "J": return "qtcardJ.jpg";
+            case "I": return "qtcardI.jpg";
             case "0": return "qtcard0.jpg";
+            
             default:
                 System.out.println("Warning: Unknown card type: " + cardType + ", using default");
                 return "qtcardZ.jpg";

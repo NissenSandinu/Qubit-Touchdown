@@ -33,6 +33,11 @@ public class QTouchModel {
     public static final String GATE_PAULI_Z  = "Z";
     public static final String GATE_S        = "S";
     public static final String GATE_T        = "T";
+    public static final String GATE_M        = "M";
+    public static final String GATE_I        = "I";
+    public static final String GATE_R        = "R";
+    
+    
     public static final String GATE_CNOT     = "CNOT";
     public static final String GATE_EMPTY    = "EMPTY";
 
